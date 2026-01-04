@@ -1,5 +1,5 @@
 # --------------------- INFORMATION --------------------------------
-
+# edited to test git push 
 # This the DDS Makefile for Windows and the mingw GNU g++
 # compiler.  It assumes a Unix-like setup for some commands.
 
