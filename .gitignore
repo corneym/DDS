@@ -1,0 +1,15 @@
+# Eclipse / CDT metadata (optional; keep if you don't want it tracked)
+.settings/
+
+# CDT build output folders (these are the big ones you must ignore)
+Default/
+Debug/
+
+# build products
+*.o
+*.a
+*.dll
+*.exe
+
+# MSYS/MinGW
+*.stackdump
