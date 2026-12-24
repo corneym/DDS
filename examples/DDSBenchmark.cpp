@@ -22,6 +22,7 @@
 #include <iostream>
 #include <numeric>
 #include <random>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -64,8 +65,8 @@ ddTableDeal generateDeal(std::mt19937 &generator) {
 }
 
 // Compare the calculated results with the reference CSV file
-void compareResults(const ddTablesRes &results,
-		const std::filesystem::path &path) {
+void compareResults(std::span<const ddTableResults> results,
+        const std::filesystem::path &path) {
 	std::ifstream reference(path);
 
 	if (!reference)
@@ -91,13 +92,13 @@ void compareResults(const ddTablesRes &results,
 	checkRow("deal,strain,declarer,tricks");
 
 	// Compare every calculated trick count
-	for (int i = 0; i < batchSize; ++i)
+	for (std::size_t i = 0; i < results.size(); ++i)
 		for (int s = 0; s < DDS_STRAINS; ++s)
 			for (int h = 0; h < DDS_HANDS; ++h) {
 				std::ostringstream row;
 
 				row << i + 1 << ',' << "SHDCN"[s] << ',' << "NESW"[h] << ','
-						<< results.results[i].resTable[s][h];
+						<< results[i].resTable[s][h];
 
 				checkRow(row.str());
 			}
@@ -120,6 +121,33 @@ ddTableDeals generateBatch(std::mt19937 &generator) {
 	}
 
 	return batch;
+}
+
+// Save one row per deal, strain and declarer
+void saveReference(std::span<const ddTableResults> tables,
+                   const std::filesystem::path& path)
+{
+    // Prevent accidental replacement of an existing file
+    if (std::filesystem::exists(path))
+        throw std::runtime_error(
+            "File already exists: " + path.string());
+    std::ofstream output(path);
+    if (!output)
+        throw std::runtime_error("Cannot create " + path.string());
+    output << "deal,strain,declarer,tricks" << std::endl;
+
+    for (std::size_t i = 0; i < tables.size(); ++i)
+        for (int s = 0; s < DDS_STRAINS; ++s)
+            for (int h = 0; h < DDS_HANDS; ++h)
+                output << i + 1 << ',' << "SHDCN"[s]
+                       << ',' << "NESW"[h]
+                       << ',' << tables[i].resTable[s][h]
+                       << std::endl;
+
+    output.close();
+    if (!output)
+        throw std::runtime_error(
+            "Cannot finish writing " + path.string());
 }
 
 int main(int argc, char *argv[])
@@ -188,6 +216,9 @@ try {
 	std::cerr << "Batches generated: " << batchesPerTrial << std::endl;
 	std::cerr << "Deals generated: " << dealsPerTrial << std::endl;
 
+	// Retain the 20 trick counts for every deal in this trial
+	std::array<ddTableResults, dealsPerTrial> trialResults{};
+
 	// Accumulate calculation time across all batches
 	std::chrono::duration<double> elapsed{};
 	int count = 0;
@@ -231,13 +262,39 @@ try {
 	        }
 	    }
 
-	    // Compare the first batch with the archived reference
-	    if (b == 0 && argc > 2)
-	    {
-	        compareResults(results, argv[2]);
-	        std::cerr << "PASS - First batch matches the reference."
-	                  << std::endl;
-	    }
+	    // Copy the completed tables into the trial results
+	    std::copy_n(results.results, batchSize,
+	                trialResults.begin() + b * batchSize);
+	}
+
+	// Compare calculated results against the supplied reference
+	if (argc > 2)
+	{
+	    std::span<const ddTableResults> tables{trialResults};
+
+	    // When generating a new reference, check the original batch
+	    if (argc == 5)
+	        tables = tables.first(batchSize);
+	    compareResults(tables, argv[2]);
+	    const auto checked = tables.size() * DDS_STRAINS * DDS_HANDS;
+	    std::cerr << "PASS - All " << checked
+	              << " trick counts match the reference."
+	              << std::endl;
+	}
+
+	// An optional fourth argument requests a new reference file
+	if (argc == 5)
+	{
+	    // Only generate references using the single-threaded DLL
+	    if (info.threading != 0 || info.noOfThreads != 1)
+	        throw std::runtime_error(
+	            "Use the single-threaded reference DLL");
+
+	    // Save and independently read back the results
+	    saveReference(trialResults, argv[4]);
+	    compareResults(trialResults, argv[4]);
+	    std::cerr << "PASS - Saved and read back " << count
+	              << " trick counts." << std::endl;
 	}
 
 	// Report performance after successful validation
