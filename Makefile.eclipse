@@ -1,0 +1,36 @@
+# Makefile.eclipse
+#
+# Build configuration for DDS development in Eclipse.
+# Compiler: MSYS2 UCRT64 GCC
+# Language standard: C++20
+
+# Compiler and linker settings
+CXX := C:/msys64/ucrt64/bin/g++.exe
+CXXFLAGS := -std=c++20 -Wall -Wextra -g
+LDFLAGS := -static
+
+# Targets that do not produce files of the same name
+.PHONY: all check
+
+# Build both standalone applications
+all: build/DDSInfo.exe build/DDSBenchmark.exe
+
+# Check all source files without generating binaries
+check:
+	$(CXX) $(CXXFLAGS) -fsyntax-only examples/DDSInfo.cpp examples/DDSBenchmark.cpp examples/DDSLibrary.cpp
+
+# Compile each source file into its own object file
+build/%.o: examples/%.cpp examples/DDSLibrary.h include/dll.h Makefile.eclipse | build
+	$(CXX) $(CXXFLAGS) -c "$<" -o "$@"
+
+# Link the DDS information application
+build/DDSInfo.exe: build/DDSInfo.o build/DDSLibrary.o
+	$(CXX) $(LDFLAGS) $^ -o "$@"
+
+# Link the DDS benchmarking application
+build/DDSBenchmark.exe: build/DDSBenchmark.o build/DDSLibrary.o
+	$(CXX) $(LDFLAGS) $^ -o "$@"
+
+# Create the output directory if required
+build:
+	mkdir "$@"
