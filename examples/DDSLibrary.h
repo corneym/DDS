@@ -38,6 +38,12 @@ public:
 	// Set the maximum number of DDS worker threads
 	void setMaxThreads(int count) const;
 
+	// Calculate the double dummy table for a single deal
+	ddTableResults calculateTable(const ddTableDeal& deal) const;
+
+	// Calculate double dummy tables for a batch of deals
+	void calculateAllTables(ddTableDeals& batch, ddTablesRes& results) const;
+
 private:
 	// Windows handle to the loaded library
 	HMODULE library = nullptr;
@@ -45,6 +51,8 @@ private:
 	// Function pointer to the exported GetDDSInfo function
 	decltype(&GetDDSInfo) getInfoFunction = nullptr;
 	decltype(&SetMaxThreads) setMaxThreadsFunction = nullptr;
+	decltype(&CalcDDtable) calcDDtableFunction = nullptr;
+	decltype(&CalcAllTables) calcAllTablesFunction = nullptr;
 };
 
 #endif /* DDSLIBRARY_H_ */
