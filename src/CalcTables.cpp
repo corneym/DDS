@@ -1,12 +1,11 @@
 /*
-   DDS, a bridge double dummy solver.
+ DDS, a bridge double dummy solver.
 
-   Copyright (C) 2006-2014 by Bo Haglund /
-   2014-2018 by Bo Haglund & Soren Hein.
+ Copyright (C) 2006-2014 by Bo Haglund /
+ 2014-2018 by Bo Haglund & Soren Hein.
 
-   See LICENSE and README.
-*/
-
+ See LICENSE and README.
+ */
 
 #include "CalcTables.h"
 #include "SolverIF.h"
@@ -15,7 +14,16 @@
 #include "Memory.h"
 #include "Scheduler.h"
 #include "PBN.h"
+#include <memory>
+#include <new>
 
+namespace {
+// Keep both solver buffers in one allocation per call.
+struct TableWorkspace {
+	boards bo;
+	solvedBoards solved;
+};
+}
 
 paramType cparam;
 
@@ -23,341 +31,301 @@ extern System sysdep;
 extern Memory memory;
 extern Scheduler scheduler;
 
-int CalcAllBoardsN(
-  boards * bop,
-  solvedBoards * solvedp);
+int CalcAllBoardsN(boards *bop, solvedBoards *solvedp);
 
+void CalcSingleCommon(const int thrId, const int bno) {
+	// Solves a single deal and strain for all four declarers.
 
-void CalcSingleCommon(
-  const int thrId,
-  const int bno)
-{
-  // Solves a single deal and strain for all four declarers.
+	futureTricks fut;
+	cparam.bop->deals[bno].first = 0;
 
-  futureTricks fut;
-  cparam.bop->deals[bno].first = 0;
+	START_THREAD_TIMER(thrId);
+	int res = SolveBoard(cparam.bop->deals[bno], cparam.bop->target[bno],
+			cparam.bop->solutions[bno], cparam.bop->mode[bno], &fut, thrId);
 
-  START_THREAD_TIMER(thrId);
-  int res = SolveBoard(
-                cparam.bop->deals[bno],
-                cparam.bop->target[bno],
-                cparam.bop->solutions[bno],
-                cparam.bop->mode[bno],
-                &fut,
-                thrId);
+	// SH: I'm making a terrible use of the fut structure here.
 
-  // SH: I'm making a terrible use of the fut structure here.
+	if (res == 1)
+		cparam.solvedp->solvedBoard[bno].score[0] = fut.score[0];
+	else
+		cparam.error = res;
 
-  if (res == 1)
-    cparam.solvedp->solvedBoard[bno].score[0] = fut.score[0];
-  else
-    cparam.error = res;
+	ThreadData *thrp = memory.GetPtr(static_cast<unsigned>(thrId));
+	for (int k = 1; k < DDS_HANDS; k++) {
+		int hint = (k == 2 ? fut.score[0] : 13 - fut.score[0]);
 
-  ThreadData * thrp = memory.GetPtr(static_cast<unsigned>(thrId));
-  for (int k = 1; k < DDS_HANDS; k++)
-  {
-    int hint = (k == 2 ? fut.score[0] : 13 - fut.score[0]);
+		cparam.bop->deals[bno].first = k; // Next declarer
 
-    cparam.bop->deals[bno].first = k; // Next declarer
+		res = SolveSameBoard(thrp, cparam.bop->deals[bno], &fut, hint);
 
-    res = SolveSameBoard(thrp, cparam.bop->deals[bno], &fut, hint);
-
-    if (res == 1)
-      cparam.solvedp->solvedBoard[bno].score[k] = fut.score[0];
-    else
-      cparam.error = res;
-  }
-  END_THREAD_TIMER(thrId);
+		if (res == 1)
+			cparam.solvedp->solvedBoard[bno].score[k] = fut.score[0];
+		else
+			cparam.error = res;
+	}
+	END_THREAD_TIMER(thrId);
 }
 
+void CopyCalcSingle(const vector<int> &crossrefs) {
+	for (unsigned i = 0; i < crossrefs.size(); i++) {
+		if (crossrefs[i] == -1)
+			continue;
 
-void CopyCalcSingle(const vector<int>& crossrefs)
-{
-  for (unsigned i = 0; i < crossrefs.size(); i++)
-  {
-    if (crossrefs[i] == -1)
-      continue;
-
-    START_THREAD_TIMER(thrId);
-    for (int k = 0; k < DDS_HANDS; k++)
-      cparam.solvedp->solvedBoard[i].score[k] = 
-        cparam.solvedp->solvedBoard[ crossrefs[i] ].score[k];
-    END_THREAD_TIMER(thrId);
-  }
+		START_THREAD_TIMER(thrId);
+		for (int k = 0; k < DDS_HANDS; k++)
+			cparam.solvedp->solvedBoard[i].score[k] =
+					cparam.solvedp->solvedBoard[crossrefs[i]].score[k];
+		END_THREAD_TIMER(thrId);
+	}
 }
 
+void CalcChunkCommon(const int thrId) {
+	// Solves each deal and strain for all four declarers.
+	vector<futureTricks> fut;
+	fut.resize(static_cast<unsigned>(cparam.noOfBoards));
 
-void CalcChunkCommon(
-  const int thrId)
-{
-  // Solves each deal and strain for all four declarers.
-  vector<futureTricks> fut;
-  fut.resize(static_cast<unsigned>(cparam.noOfBoards));
+	int index;
+	schedType st;
 
-  int index;
-  schedType st;
+	while (1) {
+		st = scheduler.GetNumber(thrId);
+		index = st.number;
+		if (index == -1)
+			break;
 
-  while (1)
-  {
-    st = scheduler.GetNumber(thrId);
-    index = st.number;
-    if (index == -1)
-      break;
+		if (st.repeatOf != -1) {
+			START_THREAD_TIMER(thrId);
+			for (int k = 0; k < DDS_HANDS; k++) {
+				cparam.bop->deals[index].first = k;
 
-    if (st.repeatOf != -1)
-    {
-      START_THREAD_TIMER(thrId);
-      for (int k = 0; k < DDS_HANDS; k++)
-      {
-        cparam.bop->deals[index].first = k;
+				cparam.solvedp->solvedBoard[index].score[k] =
+						cparam.solvedp->solvedBoard[st.repeatOf].score[k];
+			}
+			END_THREAD_TIMER(thrId);
+			continue;
+		}
 
-        cparam.solvedp->solvedBoard[index].score[k] =
-          cparam.solvedp->solvedBoard[ st.repeatOf ].score[k];
-      }
-      END_THREAD_TIMER(thrId);
-      continue;
-    }
-
-    CalcSingleCommon(thrId, index);
-  }
+		CalcSingleCommon(thrId, index);
+	}
 }
 
+int CalcAllBoardsN(boards *bop, solvedBoards *solvedp) {
+	cparam.error = 0;
 
-int CalcAllBoardsN(
-  boards * bop,
-  solvedBoards * solvedp)
-{
-  cparam.error = 0;
+	if (bop->noOfBoards > MAXNOOFBOARDS)
+		return RETURN_TOO_MANY_BOARDS;
 
-  if (bop->noOfBoards > MAXNOOFBOARDS)
-    return RETURN_TOO_MANY_BOARDS;
+	cparam.bop = bop;
+	cparam.solvedp = solvedp;
+	cparam.noOfBoards = bop->noOfBoards;
 
-  cparam.bop = bop;
-  cparam.solvedp = solvedp;
-  cparam.noOfBoards = bop->noOfBoards;
+	scheduler.RegisterRun(DDS_RUN_CALC, *bop);
+	sysdep.RegisterRun(DDS_RUN_CALC, *bop);
 
-  scheduler.RegisterRun(DDS_RUN_CALC, * bop);
-  sysdep.RegisterRun(DDS_RUN_CALC, * bop);
+	for (int k = 0; k < MAXNOOFBOARDS; k++)
+		solvedp->solvedBoard[k].cards = 0;
 
-  for (int k = 0; k < MAXNOOFBOARDS; k++)
-    solvedp->solvedBoard[k].cards = 0;
+	START_BLOCK_TIMER;
+	int retRun = sysdep.RunThreads();
+	END_BLOCK_TIMER;
 
-  START_BLOCK_TIMER;
-  int retRun = sysdep.RunThreads();
-  END_BLOCK_TIMER;
+	if (retRun != RETURN_NO_FAULT)
+		return retRun;
 
-  if (retRun != RETURN_NO_FAULT)
-    return retRun;
-
-  solvedp->noOfBoards = cparam.noOfBoards;
+	solvedp->noOfBoards = cparam.noOfBoards;
 
 #ifdef DDS_SCHEDULER 
   scheduler.PrintTiming();
 #endif
 
-  if (cparam.error == 0)
-    return RETURN_NO_FAULT;
-  else
-    return cparam.error;
+	if (cparam.error == 0)
+		return RETURN_NO_FAULT;
+	else
+		return cparam.error;
 }
 
+int STDCALL CalcDDtable(ddTableDeal tableDeal, ddTableResults *tablep) {
+	deal dl;
+	std::unique_ptr<TableWorkspace> workspace(
+			new (std::nothrow) TableWorkspace { });
 
+	if (!workspace)
+		return RETURN_UNKNOWN_FAULT;
 
-int STDCALL CalcDDtable(
-  ddTableDeal tableDeal,
-  ddTableResults * tablep)
-{
-  deal dl;
-  boards bo;
-  solvedBoards solved;
+	// Refer to the buffers without copying them onto the stack.
+	auto& [bo, solved] = *workspace;
 
-  for (int h = 0; h < DDS_HANDS; h++)
-    for (int s = 0; s < DDS_SUITS; s++)
-      dl.remainCards[h][s] = tableDeal.cards[h][s];
+	for (int h = 0; h < DDS_HANDS; h++)
+		for (int s = 0; s < DDS_SUITS; s++)
+			dl.remainCards[h][s] = tableDeal.cards[h][s];
 
-  for (int k = 0; k <= 2; k++)
-  {
-    dl.currentTrickRank[k] = 0;
-    dl.currentTrickSuit[k] = 0;
-  }
+	for (int k = 0; k <= 2; k++) {
+		dl.currentTrickRank[k] = 0;
+		dl.currentTrickSuit[k] = 0;
+	}
 
-  int ind = 0;
-  bo.noOfBoards = DDS_STRAINS;
+	int ind = 0;
+	bo.noOfBoards = DDS_STRAINS;
 
-  for (int tr = DDS_STRAINS-1; tr >= 0; tr--)
-  {
-    dl.trump = tr;
-    bo.deals[ind] = dl;
-    bo.target[ind] = -1;
-    bo.solutions[ind] = 1;
-    bo.mode[ind] = 1;
-    ind++;
-  }
+	for (int tr = DDS_STRAINS - 1; tr >= 0; tr--) {
+		dl.trump = tr;
+		bo.deals[ind] = dl;
+		bo.target[ind] = -1;
+		bo.solutions[ind] = 1;
+		bo.mode[ind] = 1;
+		ind++;
+	}
 
-  int res = CalcAllBoardsN(&bo, &solved);
-  if (res != 1)
-    return res;
+	int res = CalcAllBoardsN(&bo, &solved);
+	if (res != 1)
+		return res;
 
-  for (int index = 0; index < DDS_STRAINS; index++)
-  {
-    int strain = bo.deals[index].trump;
+	for (int index = 0; index < DDS_STRAINS; index++) {
+		int strain = bo.deals[index].trump;
 
-    // SH: I'm making a terrible use of the fut structure here.
+		// SH: I'm making a terrible use of the fut structure here.
 
-    for (int first = 0; first < DDS_HANDS; first++)
-    {
-      tablep->resTable[strain][ rho[first] ] =
-        13 - solved.solvedBoard[index].score[first];
-    }
-  }
-  return RETURN_NO_FAULT;
+		for (int first = 0; first < DDS_HANDS; first++) {
+			tablep->resTable[strain][rho[first]] = 13
+					- solved.solvedBoard[index].score[first];
+		}
+	}
+	return RETURN_NO_FAULT;
 }
 
+int STDCALL CalcAllTables(ddTableDeals *dealsp, int mode, int trumpFilter[5],
+		ddTablesRes *resp, allParResults *presp) {
+	/* mode = 0: par calculation, vulnerability None
+	 mode = 1: par calculation, vulnerability All
+	 mode = 2: par calculation, vulnerability NS
+	 mode = 3: par calculation, vulnerability EW
+	 mode = -1: no par calculation */
 
-int STDCALL CalcAllTables(
-  ddTableDeals * dealsp,
-  int mode,
-  int trumpFilter[5],
-  ddTablesRes * resp,
-  allParResults * presp)
-{
-  /* mode = 0: par calculation, vulnerability None
-     mode = 1: par calculation, vulnerability All
-     mode = 2: par calculation, vulnerability NS
-     mode = 3: par calculation, vulnerability EW
-         mode = -1: no par calculation */
+	std::unique_ptr<TableWorkspace> workspace(
+			new (std::nothrow) TableWorkspace { });
 
-  boards bo;
-  solvedBoards solved;
-  int count = 0;
-  bool okey = false;
+	if (!workspace)
+		return RETURN_UNKNOWN_FAULT;
 
-  for (int k = 0; k < DDS_STRAINS; k++)
-  {
-    if (!trumpFilter[k])
-    {
-      okey = true;
-      count++;
-    }
-  }
+	// Refer to the buffers without copying them onto the stack.
+	auto& [bo, solved] = *workspace;
+	int count = 0;
+	bool okey = false;
 
-  if (!okey)
-    return RETURN_NO_SUIT;
+	for (int k = 0; k < DDS_STRAINS; k++) {
+		if (!trumpFilter[k]) {
+			okey = true;
+			count++;
+		}
+	}
 
-  if (count * dealsp->noOfTables > MAXNOOFTABLES * DDS_STRAINS)
-    return RETURN_TOO_MANY_TABLES;
+	if (!okey)
+		return RETURN_NO_SUIT;
 
-  int ind = 0;
-  int lastIndex = 0;
-  resp->noOfBoards = 0;
+	if (count * dealsp->noOfTables > MAXNOOFTABLES * DDS_STRAINS)
+		return RETURN_TOO_MANY_TABLES;
 
-  for (int m = 0; m < dealsp->noOfTables; m++)
-  {
-    for (int tr = DDS_STRAINS-1; tr >= 0; tr--)
-    {
-      if (trumpFilter[tr])
-        continue;
+	int ind = 0;
+	int lastIndex = 0;
+	resp->noOfBoards = 0;
 
-      for (int h = 0; h < DDS_HANDS; h++)
-        for (int s = 0; s < DDS_SUITS; s++)
-          bo.deals[ind].remainCards[h][s] =
-            dealsp->deals[m].cards[h][s];
+	for (int m = 0; m < dealsp->noOfTables; m++) {
+		for (int tr = DDS_STRAINS - 1; tr >= 0; tr--) {
+			if (trumpFilter[tr])
+				continue;
 
-      bo.deals[ind].trump = tr;
+			for (int h = 0; h < DDS_HANDS; h++)
+				for (int s = 0; s < DDS_SUITS; s++)
+					bo.deals[ind].remainCards[h][s] =
+							dealsp->deals[m].cards[h][s];
 
-      for (int k = 0; k <= 2; k++)
-      {
-        bo.deals[ind].currentTrickRank[k] = 0;
-        bo.deals[ind].currentTrickSuit[k] = 0;
-      }
+			bo.deals[ind].trump = tr;
 
-      bo.target[ind] = -1;
-      bo.solutions[ind] = 1;
-      bo.mode[ind] = 1;
-      lastIndex = ind;
-      ind++;
-    }
-  }
+			for (int k = 0; k <= 2; k++) {
+				bo.deals[ind].currentTrickRank[k] = 0;
+				bo.deals[ind].currentTrickSuit[k] = 0;
+			}
 
-  bo.noOfBoards = lastIndex + 1;
+			bo.target[ind] = -1;
+			bo.solutions[ind] = 1;
+			bo.mode[ind] = 1;
+			lastIndex = ind;
+			ind++;
+		}
+	}
 
-  int res = CalcAllBoardsN(&bo, &solved);
-  if (res != 1)
-    return res;
+	bo.noOfBoards = lastIndex + 1;
 
-  resp->noOfBoards += 4 * solved.noOfBoards;
+	int res = CalcAllBoardsN(&bo, &solved);
+	if (res != 1)
+		return res;
 
-  for (int m = 0; m < dealsp->noOfTables; m++)
-  {
-    for (int strainIndex = 0; strainIndex < count; strainIndex++)
-    {
-      int index = m * count + strainIndex;
-      int strain = bo.deals[index].trump;
+	resp->noOfBoards += 4 * solved.noOfBoards;
 
-      // SH: I'm making a terrible use of the fut structure here.
+	for (int m = 0; m < dealsp->noOfTables; m++) {
+		for (int strainIndex = 0; strainIndex < count; strainIndex++) {
+			int index = m * count + strainIndex;
+			int strain = bo.deals[index].trump;
 
-      for (int first = 0; first < DDS_HANDS; first++)
-      {
-        resp->results[m].resTable[strain][ rho[first] ] =
-          13 - solved.solvedBoard[index].score[first];
-      }
-    }
-  }
+			// SH: I'm making a terrible use of the fut structure here.
 
-  if ((mode > -1) && (mode < 4) && (count == 5))
-  {
-    /* Calculate par */
-    for (int k = 0; k < dealsp->noOfTables; k++)
-    {
-      res = Par(&(resp->results[k]), &(presp->presults[k]), mode);
-      /* vulnerable 0: None 1: Both 2: NS 3: EW */
-      if (res != 1)
-        return res;
-    }
-  }
-  return RETURN_NO_FAULT;
+			for (int first = 0; first < DDS_HANDS; first++) {
+				resp->results[m].resTable[strain][rho[first]] = 13
+						- solved.solvedBoard[index].score[first];
+			}
+		}
+	}
+
+	if ((mode > -1) && (mode < 4) && (count == 5)) {
+		/* Calculate par */
+		for (int k = 0; k < dealsp->noOfTables; k++) {
+			res = Par(&(resp->results[k]), &(presp->presults[k]), mode);
+			/* vulnerable 0: None 1: Both 2: NS 3: EW */
+			if (res != 1)
+				return res;
+		}
+	}
+	return RETURN_NO_FAULT;
 }
 
+int STDCALL CalcAllTablesPBN(ddTableDealsPBN *dealsp, int mode,
+		int trumpFilter[5], ddTablesRes *resp, allParResults *presp) {
+	const int count = dealsp->noOfTables;
 
-int STDCALL CalcAllTablesPBN(
-  ddTableDealsPBN * dealsp,
-  int mode,
-  int trumpFilter[5],
-  ddTablesRes * resp,
-  allParResults * presp)
-{
-  ddTableDeals dls;
-  for (int k = 0; k < dealsp->noOfTables; k++)
-    if (ConvertFromPBN(dealsp->deals[k].cards, dls.deals[k].cards) != 1)
-      return RETURN_PBN_FAULT;
+	// Check the array capacity before converting any deals.
+	if (count <= 0)
+		return RETURN_UNKNOWN_FAULT;
+	if (count > MAXNOOFTABLES * DDS_STRAINS)
+		return RETURN_TOO_MANY_TABLES;
 
-  dls.noOfTables = dealsp->noOfTables;
+	// Keep the converted deals off the caller's stack.
+	std::unique_ptr<ddTableDeals> dls(new (std::nothrow) ddTableDeals { });
+	if (!dls)
+		return RETURN_UNKNOWN_FAULT;
+	dls->noOfTables = count;
 
-  int res = CalcAllTables(&dls, mode, trumpFilter, resp, presp);
-  return res;
+	// Convert each PBN deal to DDS binary format.
+	for (int k = 0; k < count; ++k) {
+		if (ConvertFromPBN(dealsp->deals[k].cards, dls->deals[k].cards) != 1)
+			return RETURN_PBN_FAULT;
+	}
+	return CalcAllTables(dls.get(), mode, trumpFilter, resp, presp);
 }
 
+int STDCALL CalcDDtablePBN(ddTableDealPBN tableDealPBN,
+		ddTableResults *tablep) {
+	ddTableDeal tableDeal;
+	if (ConvertFromPBN(tableDealPBN.cards, tableDeal.cards) != 1)
+		return RETURN_PBN_FAULT;
 
-int STDCALL CalcDDtablePBN(
-  ddTableDealPBN tableDealPBN,
-  ddTableResults * tablep)
-{
-  ddTableDeal tableDeal;
-  if (ConvertFromPBN(tableDealPBN.cards, tableDeal.cards) != 1)
-    return RETURN_PBN_FAULT;
-
-  int res = CalcDDtable(tableDeal, tablep);
-  return res;
+	int res = CalcDDtable(tableDeal, tablep);
+	return res;
 }
 
-
-void DetectCalcDuplicates(
-  const boards& bds,
-  vector<int>& uniques,
-  vector<int>& crossrefs)
-{
-  // Could save a little bit of time with a dedicated checker that
-  // only looks at the cards.
-  return DetectSolveDuplicates(bds, uniques, crossrefs);
+void DetectCalcDuplicates(const boards &bds, vector<int> &uniques,
+		vector<int> &crossrefs) {
+	// Could save a little bit of time with a dedicated checker that
+	// only looks at the cards.
+	return DetectSolveDuplicates(bds, uniques, crossrefs);
 }
 

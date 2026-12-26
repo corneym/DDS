@@ -33,9 +33,14 @@
 // Reproducible seeds for independent benchmark datasets
 constexpr std::array<unsigned, 5> seeds { 20261218u, 20261219u, 20261220u,
 		20261221u, 20261222u };
-constexpr int batchSize = 40;
-constexpr int batchesPerTrial = 8;
-constexpr int dealsPerTrial = batchSize * batchesPerTrial;
+
+// Keep the benchmark dataset independent of DLL capacity
+constexpr int dealsPerTrial = 320;
+constexpr int batchSize = 160;
+constexpr int batchesPerTrial = dealsPerTrial / batchSize;
+
+// Ensure every generated deal belongs to a complete batch
+static_assert(dealsPerTrial % batchSize == 0);
 
 // Clock used for performance measurements
 using Clock = std::chrono::steady_clock;
@@ -442,24 +447,21 @@ void run(const std::filesystem::path &root,
 // All deals come from generateDeals(). The original storage layout stays intact.
 namespace batchTiming {
 constexpr int threads = 32;
-constexpr std::array<int, 5> sizes { 8, 16, 20, 32, 40 };
+using BatchSizes = std::array<int, 5>;
+
+constexpr BatchSizes originalSizes { 8, 16, 20, 32, 40 };
+constexpr BatchSizes expandedSizes { 32, 40, 80, 160, 320 };
+
 constexpr std::size_t repeats = 3;
-constexpr std::size_t totalRuns = 2 * seeds.size() * repeats * sizes.size();
 
 static_assert(batchSize * batchesPerTrial == dealsPerTrial);
 static_assert(repeats > 0 && repeats % 2 == 1);
-static_assert(seeds.size() == sizes.size());
-static_assert([] {
-			for (int n : sizes)
-			if (n <= 0 || n > MAXNOOFTABLES || dealsPerTrial % n != 0)
-			return false;
-			return true;
-		}(), "Every batch must fit DDS and divide the deal count exactly");
+static_assert(seeds.size() == originalSizes.size());
 
 using Tables = std::array<ddTableResults, dealsPerTrial>;
 using Samples = std::array<double, repeats>;
 using PerSeed = std::array<Samples, seeds.size()>;
-using PerSize = std::array<PerSeed, sizes.size()>;
+using PerSize = std::array<PerSeed, originalSizes.size()>;
 using Measurements = std::array<PerSize, 2>;
 
 struct Trial {
@@ -533,7 +535,8 @@ Trial measure(const DDSLibrary &dds, int code, const BenchmarkDeals &deals,
 }
 
 void summarise(const std::filesystem::path &directory,
-		const std::array<timing::Build, 2> &builds, const Measurements &times) {
+		const std::vector<timing::Build> &builds, const Measurements &times,
+		BatchSizes sizes) {
 	auto file = timing::openCsv(directory / "summary.csv");
 	file << "dll,threads,batch_size,calls_per_trial";
 	for (auto seed : seeds)
@@ -578,10 +581,23 @@ void summarise(const std::filesystem::path &directory,
 
 void run(const std::filesystem::path &root,
 		const std::filesystem::path &windowsDll,
-		const std::filesystem::path &stlDll) {
-	const std::array<timing::Build, 2> builds { { { "Windows", 1, windowsDll },
-			{ "STL", 5, stlDll } } };
+		const std::filesystem::path &stlDll = { }) {
 
+	// Use larger batches when testing the local DLL alone.
+	std::vector<timing::Build> builds { { "Windows", 1, windowsDll } };
+
+	if (!stlDll.empty())
+		builds.push_back( { "STL", 5, stlDll });
+
+	const auto &sizes = stlDll.empty() ? expandedSizes : originalSizes;
+
+	// Ensure each batch fits DDS and divides the dataset exactly.
+	for (int n : sizes)
+		if (n <= 0 || n > MAXNOOFTABLES || dealsPerTrial % n != 0)
+			throw std::invalid_argument("Invalid batch size for this build");
+
+	const auto totalRuns = builds.size() * seeds.size() * repeats
+			* sizes.size();
 	for (const auto &build : builds) {
 		std::cerr << build.name << " " << build.path << std::endl;
 		const DDSLibrary dds(build.path.c_str());
@@ -653,7 +669,7 @@ void run(const std::filesystem::path &root,
 	}
 	raw.close();
 	calls.close();
-	summarise(dir, builds, times);
+	summarise(dir, builds, times, sizes);
 	std::cerr << "Completed " << completed << " trials in " << dir << std::endl;
 }
 }
@@ -800,14 +816,18 @@ try {
 	}
 
 	if (argc > 1 && std::string(argv[1]) == "batch") {
-		if (argc != 5)
+		if (argc == 4)
+			batchTiming::run(argv[2], argv[3]);
+		else if (argc == 5)
+			batchTiming::run(argv[2], argv[3], argv[4]);
+		else
 			throw std::invalid_argument(
-					"Expected batch <output-root> <windows-dll> <stl-dll>");
-		batchTiming::run(argv[2], argv[3], argv[4]);
+					"Expected batch <output-root> <windows-dll> [stl-dll]");
+
 		return 0;
 	}
 
-	// Eclipse arguments: timing, output root, Windows DLL, STL DLL.
+// Eclipse arguments: timing, output root, Windows DLL, STL DLL.
 	if (argc > 1 && std::string(argv[1]) == "timing") {
 		if (argc != 5)
 			throw std::invalid_argument(
@@ -816,14 +836,14 @@ try {
 		return 0;
 	}
 
-	// Specify the DDS library to examine
+// Specify the DDS library to examine
 	const std::filesystem::path dllPath =
 			argc > 1 ? argv[1] : "D:/git/DDS/lib/dds.dll";
 
-	// Load the library and its configuration
+// Load the library and its configuration
 	const DDSLibrary dds(dllPath.c_str());
 
-	// Allow an optional thread count to be specified
+// Allow an optional thread count to be specified
 	const bool sweep = argc == 4 && std::string(argv[3]) == "sweep";
 	int requestedThreads = 0;
 	if (argc > 3 && !sweep) {
@@ -835,30 +855,30 @@ try {
 		dds.setMaxThreads(requestedThreads);
 	}
 
-	// Retrieve the actual DDS configuration
+// Retrieve the actual DDS configuration
 	const DDSInfo info = dds.getInfo();
 
-	// Ensure DDS honoured the requested thread count
+// Ensure DDS honoured the requested thread count
 	if (requestedThreads > 0 && info.noOfThreads != requestedThreads) {
 		throw std::runtime_error(
 				"DDS did not configure the requested thread count");
 	}
 
-	// Keep standard output in the archived format
+// Keep standard output in the archived format
 	std::cerr << "DLL: " << dllPath << std::endl;
 	std::cerr << "Threading code: " << info.threading << std::endl;
 	std::cerr << "Configured threads: " << info.noOfThreads << std::endl;
 
-	// Select the original benchmark seed
+// Select the original benchmark seed
 	const unsigned seed = seeds.front();
 
 	std::cerr << "Seed: " << seed << std::endl;
 
-	// Generate the complete benchmark dataset
+// Generate the complete benchmark dataset
 	const auto [warmupDeal, batches] = generateDeals(seed);
 	const ddTableResults warmupResults = dds.calculateTable(warmupDeal);
 
-	// Display tthe double dummy results
+// Display tthe double dummy results
 	const char *strains[] = { "S", "H", "D", "C", "NT" };
 
 	std::cerr << "Warm-up deal" << std::endl;
@@ -874,7 +894,7 @@ try {
 	std::cerr << "Batches generated: " << batchesPerTrial << std::endl;
 	std::cerr << "Deals generated: " << dealsPerTrial << std::endl;
 
-	// Automatically test different thread counts
+// Automatically test different thread counts
 	if (sweep) {
 		// Test both thread counts in each order
 		constexpr std::array<int, 4> order { 16, 32, 32, 16 };
@@ -888,7 +908,7 @@ try {
 		return 0;
 	}
 
-	// Run repeated trials when comparing against a reference
+// Run repeated trials when comparing against a reference
 	if (argc == 3 || argc == 4) {
 		std::cerr << std::fixed << std::setprecision(6);
 		const double median = runBenchmark(dds, batches, argv[2]);
@@ -898,10 +918,10 @@ try {
 		return 0;
 	}
 
-	// Perform one complete benchmark trial
+// Perform one complete benchmark trial
 	const auto [trialResults, elapsed, count] = runTrial(dds, batches);
 
-	// Compare calculated results against the supplied reference
+// Compare calculated results against the supplied reference
 	if (argc > 2) {
 		std::span<const ddTableResults> tables { trialResults };
 
@@ -914,7 +934,7 @@ try {
 				<< " trick counts match the reference." << std::endl;
 	}
 
-	// An optional fourth argument requests a new reference file
+// An optional fourth argument requests a new reference file
 	if (argc == 5) {
 		// Only generate references using the single-threaded DLL
 		if (info.threading != 0 || info.noOfThreads != 1)
@@ -927,7 +947,7 @@ try {
 				<< std::endl;
 	}
 
-	// Report performance after successful validation
+// Report performance after successful validation
 	std::cerr << "Valid trick counts: " << count << std::endl;
 	std::cerr << std::fixed << std::setprecision(6);
 	std::cerr << "Elapsed time: " << elapsed.count() << " seconds" << std::endl;
