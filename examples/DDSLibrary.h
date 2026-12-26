@@ -42,7 +42,9 @@ public:
 	ddTableResults calculateTable(const ddTableDeal& deal) const;
 
 	// Calculate double dummy tables for a batch of deals
-	void calculateAllTables(ddTableDeals& batch, ddTablesRes& results) const;
+	void calculateAllTables(ddTableDeals& batch,
+	                        ddTablesRes& results,
+	                        int onlyStrain = -1) const;
 
 private:
 	// Windows handle to the loaded library

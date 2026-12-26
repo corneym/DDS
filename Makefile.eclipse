@@ -34,3 +34,22 @@ build/DDSBenchmark.exe: build/DDSBenchmark.o build/DDSLibrary.o
 # Create the output directory if required
 build:
 	mkdir "$@"
+
+# Native DDS library with the original batch limits
+include src/Makefiles/sources.txt
+
+DDS_CXXFLAGS := -std=c++20 -O3 -DDDS_THREADS_WINAPI -MMD -MP
+DDS_OBJECTS := $(patsubst %.cpp,build/dds-%.o,$(SOURCE_FILES))
+
+all: build/dds.dll
+
+# Compile the solver separately from the example applications
+build/dds-%.o: src/%.cpp Makefile.eclipse src/Makefiles/sources.txt | build
+	$(CXX) $(DDS_CXXFLAGS) -c "$<" -o "$@"
+
+# Export the DDS functions declared in include/dll.h
+build/dds.dll: $(DDS_OBJECTS) | build
+	$(CXX) -shared $(LDFLAGS) $^ -o "$@"
+
+# Recompile affected objects when a header changes
+-include $(DDS_OBJECTS:.o=.d)

@@ -18,7 +18,7 @@
 
 using namespace std;
 
-#define HASH_MAX 200
+#define HASH_MAX MAXNOOFBOARDS
 
 #ifdef DDS_SCHEDULER
   #define START_BLOCK_TIMER scheduler.StartBlockTimer()

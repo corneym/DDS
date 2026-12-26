@@ -94,24 +94,31 @@ ddTableResults DDSLibrary::calculateTable(const ddTableDeal &deal) const {
 	return results;
 }
 
-// Calculate double dummy tables for a batch of deals
-void DDSLibrary::calculateAllTables(ddTableDeals& batch, ddTablesRes& results) const
+// Calculate all denominations or a selected denomination
+void DDSLibrary::calculateAllTables(
+        ddTableDeals& batch,
+        ddTablesRes& results,
+        int onlyStrain) const
 {
-	// disble par score calculatins
-	constexpr int mode =  -1;
+    if (onlyStrain < -1 || onlyStrain >= DDS_STRAINS)
+        throw std::invalid_argument("Invalid DDS strain");
 
-	// include all five denominations
-	int trumpFilter[DDS_STRAINS]{};
+    constexpr int mode = -1;
 
-	// DDS provides a separate structure for par results
-	allParResults unused{};
+    int trumpFilter[DDS_STRAINS]{};
 
-	// perform the batch calculation
-	const int status = calcAllTablesFunction(&batch, mode, trumpFilter, &results, &unused);
+    // DDS excludes denominations whose filter value is 1
+    if (onlyStrain >= 0)
+        for (int s = 0; s < DDS_STRAINS; ++s)
+            trumpFilter[s] = (s != onlyStrain);
 
-	// check for a DDS error
-	if (status != RETURN_NO_FAULT)
-	{
-		throw std::runtime_error("CalcAllTables failed with DDS error code " + std::to_string(status));
-	}
+    allParResults unused{};
+
+    const int status = calcAllTablesFunction(
+            &batch, mode, trumpFilter, &results, &unused);
+
+    if (status != RETURN_NO_FAULT)
+        throw std::runtime_error(
+            "CalcAllTables failed with DDS error code "
+            + std::to_string(status));
 }
