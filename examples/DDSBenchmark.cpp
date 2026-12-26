@@ -127,41 +127,30 @@ void compareResults(std::span<const ddTableResults> results,
 				"Unexpected data or read error after the last result");
 }
 
-// Generate a complete batch of random deals
-ddTableDeals generateBatch(std::mt19937 &generator) {
-	ddTableDeals batch { };
-	batch.noOfTables = batchSize;
-
-	for (int i = 0; i < batch.noOfTables; ++i) {
-		batch.deals[i] = generateDeal(generator);
-	}
-
-	return batch;
-}
-
-// Collection of batches stored on the heap
-using DealBatches = std::vector<ddTableDeals>;
-
-// Complete collection of deals for one benchmark seed
-struct BenchmarkDeals {
-	ddTableDeal warmupDeal { };
-
-	// Allocate all batches before timing begins
-	DealBatches batches = DealBatches(batchesPerTrial);
+// Store only the deals used by this benchmark batch.
+struct DealBatch {
+    std::array<ddTableDeal, batchSize> deals;
 };
 
-// Generate reproducible benchmark deals for a specified seed
+using DealBatches = std::vector<DealBatch>;
+
+struct BenchmarkDeals {
+    ddTableDeal warmupDeal { };
+    DealBatches batches = DealBatches(batchesPerTrial);
+};
+
 BenchmarkDeals generateDeals(unsigned seed) {
-	std::mt19937 generator(seed);
-	BenchmarkDeals deals;
+    std::mt19937 generator(seed);
+    BenchmarkDeals deals;
 
-	// Preserve the original warm-up sequence
-	deals.warmupDeal = generateDeal(generator);
+    // Keep the warm-up and subsequent deals in the original sequence.
+    deals.warmupDeal = generateDeal(generator);
 
-	// Generate all batches from the same random number sequence
-	for (auto &batch : deals.batches)
-		batch = generateBatch(generator);
-	return deals;
+    for (auto &batch : deals.batches)
+        for (auto &deal : batch.deals)
+            deal = generateDeal(generator);
+
+    return deals;
 }
 
 // Save one row per deal, strain and declarer
@@ -188,12 +177,20 @@ void saveReference(std::span<const ddTableResults> tables,
 
 // Solve the same set of deals on each trial
 TrialResult runTrial(const DDSLibrary &dds, const DealBatches &batches) {
-	TrialResult trial;
+    TrialResult trial;
 
-	for (int b = 0; b < batchesPerTrial; ++b) {
-		// Preserve the original deals for subsequent trials
-		auto batch = batches[b];
-		ddTablesRes results { };
+    // Reuse both DDS buffers for the entire trial.
+    auto inputBuffer = std::make_unique<ddTableDeals>();
+    auto outputBuffer = std::make_unique<ddTablesRes>();
+    auto &batch = *inputBuffer;
+    auto &results = *outputBuffer;
+
+    for (int b = 0; b < batchesPerTrial; ++b) {
+        // Copy the active deals before starting the timer.
+        const auto &source = batches[b].deals;
+        batch.noOfTables = batchSize;
+        std::copy(source.begin(), source.end(), batch.deals);
+        results.noOfBoards = 0;
 
 		// Mark every expected result as uncalculated
 		for (int i = 0; i < batchSize; ++i)
