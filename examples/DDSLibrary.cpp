@@ -112,11 +112,10 @@ void DDSLibrary::calculateAllTables(
         for (int s = 0; s < DDS_STRAINS; ++s)
             trumpFilter[s] = (s != onlyStrain);
 
-    allParResults unused{};
-
+    // Par calculation is disabled, so no par results buffer is required.
+    static_assert(mode == -1, "Par calculation requires an output buffer");
     const int status = calcAllTablesFunction(
-            &batch, mode, trumpFilter, &results, &unused);
-
+            &batch, mode, trumpFilter, &results, nullptr);
     if (status != RETURN_NO_FAULT)
         throw std::runtime_error(
             "CalcAllTables failed with DDS error code "

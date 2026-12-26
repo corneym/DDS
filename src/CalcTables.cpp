@@ -81,8 +81,6 @@ void CopyCalcSingle(const vector<int> &crossrefs) {
 
 void CalcChunkCommon(const int thrId) {
 	// Solves each deal and strain for all four declarers.
-	vector<futureTricks> fut;
-	fut.resize(static_cast<unsigned>(cparam.noOfBoards));
 
 	int index;
 	schedType st;

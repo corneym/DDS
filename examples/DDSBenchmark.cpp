@@ -20,6 +20,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <numeric>
 #include <random>
 #include <span>
@@ -500,14 +501,19 @@ Trial measure(const DDSLibrary &dds, int code, const BenchmarkDeals &deals,
 				"Unexpected DDS threading code or thread count");
 	dds.calculateTable(deals.warmupDeal);
 
-	Trial trial;
-	for (int offset = 0; offset < dealsPerTrial; offset += n) {
-		ddTableDeals input { };
-		input.noOfTables = n;
-		ddTablesRes output { };
+    Trial trial;
 
-		// Translate the global deal number back into the original 32-deal
-		// storage. A 40-deal call, for example, crosses a storage boundary.
+    // Allocate once per trial and reuse the buffers for every DDS call.
+    auto inputBuffer = std::make_unique<ddTableDeals>();
+    auto outputBuffer = std::make_unique<ddTablesRes>();
+    auto &input = *inputBuffer;
+    auto &output = *outputBuffer;
+
+    for (int offset = 0; offset < dealsPerTrial; offset += n) {
+        input.noOfTables = n;
+        output.noOfBoards = 0;
+
+        // A DDS call can span several stored batches.
 		for (int i = 0; i < n; ++i) {
 			const int index = offset + i;
 			input.deals[i] = deals.batches[index / batchSize].deals[index
@@ -618,7 +624,8 @@ void run(const std::filesystem::path &root,
 			<< std::endl;
 
 	Measurements times { };
-	std::array<Tables, seeds.size()> saved { };
+	// Store reference tables for each seed on the heap
+	std::vector<Tables> saved(seeds.size());
 	std::size_t completed = 0;
 	std::cerr << std::fixed << std::setprecision(6);
 

@@ -41,8 +41,6 @@
 #define MAXNOOFTABLES 320
 #define MAXNOOFBOARDS (MAXNOOFTABLES * DDS_STRAINS)
 
-
-
 // Error codes. See interface document for more detail.
 // Call ErrorMessage(code, line[]) to get the text form in line[].
 
