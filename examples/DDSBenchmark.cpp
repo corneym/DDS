@@ -26,14 +26,15 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "DDSLibrary.h"
 
 // Reproducible seeds for independent benchmark datasets
 constexpr std::array<unsigned, 5> seeds { 20261218u, 20261219u, 20261220u,
 		20261221u, 20261222u };
-constexpr int batchSize = 32;
-constexpr int batchesPerTrial = 10;
+constexpr int batchSize = 40;
+constexpr int batchesPerTrial = 8;
 constexpr int dealsPerTrial = batchSize * batchesPerTrial;
 
 // Clock used for performance measurements
@@ -132,10 +133,15 @@ ddTableDeals generateBatch(std::mt19937 &generator) {
 	return batch;
 }
 
+// Collection of batches stored on the heap
+using DealBatches = std::vector<ddTableDeals>;
+
 // Complete collection of deals for one benchmark seed
 struct BenchmarkDeals {
 	ddTableDeal warmupDeal { };
-	std::array<ddTableDeals, batchesPerTrial> batches { };
+
+	// Allocate all batches before timing begins
+	DealBatches batches = DealBatches(batchesPerTrial);
 };
 
 // Generate reproducible benchmark deals for a specified seed
@@ -175,8 +181,7 @@ void saveReference(std::span<const ddTableResults> tables,
 }
 
 // Solve the same set of deals on each trial
-TrialResult runTrial(const DDSLibrary &dds,
-		const std::array<ddTableDeals, batchesPerTrial> &batches) {
+TrialResult runTrial(const DDSLibrary &dds, const DealBatches &batches) {
 	TrialResult trial;
 
 	for (int b = 0; b < batchesPerTrial; ++b) {
@@ -219,8 +224,7 @@ TrialResult runTrial(const DDSLibrary &dds,
 }
 
 // Benchmark one DLL and thread count using identical deals
-double runBenchmark(const DDSLibrary &dds,
-		const std::array<ddTableDeals, batchesPerTrial> &batches,
+double runBenchmark(const DDSLibrary &dds, const DealBatches &batches,
 		const std::filesystem::path &reference) {
 	constexpr int trials = 5;
 
@@ -247,8 +251,7 @@ double runBenchmark(const DDSLibrary &dds,
 
 // Reconfigure DDS and verify one complete trial
 double measureThreads(const DDSLibrary &dds, int threads,
-		const ddTableDeal &warmupDeal,
-		const std::array<ddTableDeals, batchesPerTrial> &batches,
+		const ddTableDeal &warmupDeal, const DealBatches &batches,
 		const std::filesystem::path &reference) {
 	dds.setMaxThreads(threads);
 	const DDSInfo info = dds.getInfo();
@@ -437,394 +440,372 @@ void run(const std::filesystem::path &root,
 
 // Compare batch sizes without changing the existing thread-count benchmark.
 // All deals come from generateDeals(). The original storage layout stays intact.
-namespace batchTiming
-{
-    constexpr int threads = 32;
-    constexpr std::array<int, 5> sizes{8, 16, 20, 32, 40};
-    constexpr std::size_t repeats = 3;
-    constexpr std::size_t totalRuns = 2 * seeds.size() * repeats * sizes.size();
+namespace batchTiming {
+constexpr int threads = 32;
+constexpr std::array<int, 5> sizes { 8, 16, 20, 32, 40 };
+constexpr std::size_t repeats = 3;
+constexpr std::size_t totalRuns = 2 * seeds.size() * repeats * sizes.size();
 
-    static_assert(batchSize * batchesPerTrial == dealsPerTrial);
-    static_assert(repeats > 0 && repeats % 2 == 1);
-    static_assert(seeds.size() == sizes.size());
-    static_assert([] {
-        for (int n : sizes)
-            if (n <= 0 || n > MAXNOOFTABLES || dealsPerTrial % n != 0)
-                return false;
-        return true;
-    }(), "Every batch must fit DDS and divide the deal count exactly");
+static_assert(batchSize * batchesPerTrial == dealsPerTrial);
+static_assert(repeats > 0 && repeats % 2 == 1);
+static_assert(seeds.size() == sizes.size());
+static_assert([] {
+			for (int n : sizes)
+			if (n <= 0 || n > MAXNOOFTABLES || dealsPerTrial % n != 0)
+			return false;
+			return true;
+		}(), "Every batch must fit DDS and divide the deal count exactly");
 
-    using Tables = std::array<ddTableResults, dealsPerTrial>;
-    using Samples = std::array<double, repeats>;
-    using PerSeed = std::array<Samples, seeds.size()>;
-    using PerSize = std::array<PerSeed, sizes.size()>;
-    using Measurements = std::array<PerSize, 2>;
+using Tables = std::array<ddTableResults, dealsPerTrial>;
+using Samples = std::array<double, repeats>;
+using PerSeed = std::array<Samples, seeds.size()>;
+using PerSize = std::array<PerSeed, sizes.size()>;
+using Measurements = std::array<PerSize, 2>;
 
-    struct Trial
-    {
-        double seconds = 0;
-        std::array<double, dealsPerTrial> calls{};
-    };
+struct Trial {
+	double seconds = 0;
+	std::array<double, dealsPerTrial> calls { };
+};
 
-    // The first measured run for each seed supplies the comparison tables.
-    // Check later runs across sizes, repetitions and DLLs without extra solves.
-    void checkTable(const ddTableResults& table, ddTableResults& saved,
-                    bool first, int index)
-    {
-        for (int s = 0; s < DDS_STRAINS; ++s)
-            for (int h = 0; h < DDS_HANDS; ++h)
-            {
-                const int value = table.resTable[s][h];
-                if (value < 0 || value > 13 || (!first && value != saved.resTable[s][h]))
-                {
-                    std::ostringstream error;
-                    error << "Deal " << index + 1 << ", strain " << "SHDCN"[s]
-                          << ", declarer " << "NESW"[h] << ", got " << value;
-                    if (!first)
-                        error << ", expected " << saved.resTable[s][h];
-                    throw std::runtime_error(error.str());
-                }
-            }
-        if (first)
-            saved = table;
-    }
+// The first measured run for each seed supplies the comparison tables.
+// Check later runs across sizes, repetitions and DLLs without extra solves.
+void checkTable(const ddTableResults &table, ddTableResults &saved, bool first,
+		int index) {
+	for (int s = 0; s < DDS_STRAINS; ++s)
+		for (int h = 0; h < DDS_HANDS; ++h) {
+			const int value = table.resTable[s][h];
+			if (value < 0 || value > 13
+					|| (!first && value != saved.resTable[s][h])) {
+				std::ostringstream error;
+				error << "Deal " << index + 1 << ", strain " << "SHDCN"[s]
+						<< ", declarer " << "NESW"[h] << ", got " << value;
+				if (!first)
+					error << ", expected " << saved.resTable[s][h];
+				throw std::runtime_error(error.str());
+			}
+		}
+	if (first)
+		saved = table;
+}
 
-    Trial measure(const DDSLibrary& dds, int code, const BenchmarkDeals& deals,
-                  int n, Tables& saved, bool first)
-    {
-        // Match the previous thread benchmark's setup and untimed warm-up.
-        dds.setMaxThreads(threads);
-        const auto info = dds.getInfo();
-        if (info.threading != code || info.noOfThreads != threads)
-            throw std::runtime_error("Unexpected DDS threading code or thread count");
-        dds.calculateTable(deals.warmupDeal);
+Trial measure(const DDSLibrary &dds, int code, const BenchmarkDeals &deals,
+		int n, Tables &saved, bool first) {
+	// Match the previous thread benchmark's setup and untimed warm-up.
+	dds.setMaxThreads(threads);
+	const auto info = dds.getInfo();
+	if (info.threading != code || info.noOfThreads != threads)
+		throw std::runtime_error(
+				"Unexpected DDS threading code or thread count");
+	dds.calculateTable(deals.warmupDeal);
 
-        Trial trial;
-        for (int offset = 0; offset < dealsPerTrial; offset += n)
-        {
-            ddTableDeals input{};
-            input.noOfTables = n;
-            ddTablesRes output{};
+	Trial trial;
+	for (int offset = 0; offset < dealsPerTrial; offset += n) {
+		ddTableDeals input { };
+		input.noOfTables = n;
+		ddTablesRes output { };
 
-            // Translate the global deal number back into the original 32-deal
-            // storage. A 40-deal call, for example, crosses a storage boundary.
-            for (int i = 0; i < n; ++i)
-            {
-                const int index = offset + i;
-                input.deals[i] = deals.batches[index / batchSize].deals[index % batchSize];
-                for (auto& strain : output.results[i].resTable)
-                    for (auto& tricks : strain)
-                        tricks = -1;
-            }
+		// Translate the global deal number back into the original 32-deal
+		// storage. A 40-deal call, for example, crosses a storage boundary.
+		for (int i = 0; i < n; ++i) {
+			const int index = offset + i;
+			input.deals[i] = deals.batches[index / batchSize].deals[index
+					% batchSize];
+			for (auto &strain : output.results[i].resTable)
+				for (auto &tricks : strain)
+					tricks = -1;
+		}
 
-            const auto start = Clock::now();
-            dds.calculateAllTables(input, output);
-            const auto finish = Clock::now();
+		const auto start = Clock::now();
+		dds.calculateAllTables(input, output);
+		const auto finish = Clock::now();
 
-            const double seconds = std::chrono::duration<double>(finish - start).count();
-            if (seconds <= 0)
-                throw std::runtime_error("Invalid call duration");
-            trial.calls[offset / n] = seconds;
-            trial.seconds += seconds;
+		const double seconds =
+				std::chrono::duration<double>(finish - start).count();
+		if (seconds <= 0)
+			throw std::runtime_error("Invalid call duration");
+		trial.calls[offset / n] = seconds;
+		trial.seconds += seconds;
 
-            for (int i = 0; i < n; ++i)
-                checkTable(output.results[i], saved[offset + i], first, offset + i);
-        }
-        return trial;
-    }
+		for (int i = 0; i < n; ++i)
+			checkTable(output.results[i], saved[offset + i], first, offset + i);
+	}
+	return trial;
+}
 
-    void summarise(const std::filesystem::path& directory,
-                   const std::array<timing::Build, 2>& builds, const Measurements& times)
-    {
-        auto file = timing::openCsv(directory / "summary.csv");
-        file << "dll,threads,batch_size,calls_per_trial";
-        for (auto seed : seeds)
-            file << ",median_seconds_" << seed;
-        file << ",total_median_seconds,deals_per_second,throughput_change_pct_vs_32"
-             << std::endl;
+void summarise(const std::filesystem::path &directory,
+		const std::array<timing::Build, 2> &builds, const Measurements &times) {
+	auto file = timing::openCsv(directory / "summary.csv");
+	file << "dll,threads,batch_size,calls_per_trial";
+	for (auto seed : seeds)
+		file << ",median_seconds_" << seed;
+	file << ",total_median_seconds,deals_per_second,throughput_change_pct_vs_32"
+			<< std::endl;
 
-        for (std::size_t d = 0; d < builds.size(); ++d)
-        {
-            std::array<double, sizes.size()> totals{};
-            std::array<std::array<double, seeds.size()>, sizes.size()> medians{};
-            double baseline = 0;
-            for (std::size_t b = 0; b < sizes.size(); ++b)
-            {
-                for (std::size_t s = 0; s < seeds.size(); ++s)
-                {
-                    auto values = times[d][b][s];
-                    std::sort(values.begin(), values.end());
-                    medians[b][s] = values[repeats / 2];
-                    totals[b] += medians[b][s];
-                }
-                if (sizes[b] == 32)
-                    baseline = totals[b];
-            }
+	for (std::size_t d = 0; d < builds.size(); ++d) {
+		std::array<double, sizes.size()> totals { };
+		std::array<std::array<double, seeds.size()>, sizes.size()> medians { };
+		double baseline = 0;
+		for (std::size_t b = 0; b < sizes.size(); ++b) {
+			for (std::size_t s = 0; s < seeds.size(); ++s) {
+				auto values = times[d][b][s];
+				std::sort(values.begin(), values.end());
+				medians[b][s] = values[repeats / 2];
+				totals[b] += medians[b][s];
+			}
+			if (sizes[b] == 32)
+				baseline = totals[b];
+		}
 
-            std::size_t best = 0;
-            for (std::size_t b = 0; b < sizes.size(); ++b)
-            {
-                const double rate = dealsPerTrial * seeds.size() / totals[b];
-                const double change = 100 * (baseline / totals[b] - 1);
-                file << builds[d].name << ',' << threads << ',' << sizes[b]
-                     << ',' << dealsPerTrial / sizes[b];
-                for (double median : medians[b])
-                    file << ',' << median;
-                file << ',' << totals[b] << ',' << rate << ',' << change << std::endl;
-                if (totals[b] < totals[best])
-                    best = b;
-            }
-            std::cerr << builds[d].name << " fastest tested batch: " << sizes[best]
-                      << " deals, " << dealsPerTrial * seeds.size() / totals[best]
-                      << " deals/second" << std::endl;
-        }
-        file.close();
-    }
+		std::size_t best = 0;
+		for (std::size_t b = 0; b < sizes.size(); ++b) {
+			const double rate = dealsPerTrial * seeds.size() / totals[b];
+			const double change = 100 * (baseline / totals[b] - 1);
+			file << builds[d].name << ',' << threads << ',' << sizes[b] << ','
+					<< dealsPerTrial / sizes[b];
+			for (double median : medians[b])
+				file << ',' << median;
+			file << ',' << totals[b] << ',' << rate << ',' << change
+					<< std::endl;
+			if (totals[b] < totals[best])
+				best = b;
+		}
+		std::cerr << builds[d].name << " fastest tested batch: " << sizes[best]
+				<< " deals, " << dealsPerTrial * seeds.size() / totals[best]
+				<< " deals/second" << std::endl;
+	}
+	file.close();
+}
 
-    void run(const std::filesystem::path& root, const std::filesystem::path& windowsDll,
-             const std::filesystem::path& stlDll)
-    {
-        const std::array<timing::Build, 2> builds{{
-            {"Windows", 1, windowsDll}, {"STL", 5, stlDll}
-        }};
+void run(const std::filesystem::path &root,
+		const std::filesystem::path &windowsDll,
+		const std::filesystem::path &stlDll) {
+	const std::array<timing::Build, 2> builds { { { "Windows", 1, windowsDll },
+			{ "STL", 5, stlDll } } };
 
-        for (const auto& build : builds)
-        {
-            std::cerr << build.name << " " << build.path << std::endl;
-            const DDSLibrary dds(build.path.c_str());
-            if (dds.getInfo().threading != build.code)
-                throw std::runtime_error("Unexpected DLL at " + build.path.string());
-        }
+	for (const auto &build : builds) {
+		std::cerr << build.name << " " << build.path << std::endl;
+		const DDSLibrary dds(build.path.c_str());
+		if (dds.getInfo().threading != build.code)
+			throw std::runtime_error(
+					"Unexpected DLL at " + build.path.string());
+	}
 
-        // Keep the thread-count experiment and all earlier batch runs intact.
-        const auto dir = timing::makeRunDirectory(root / "DDS-batches");
-        std::cerr << "Results directory: " << dir << std::endl;
-        auto raw = timing::openCsv(dir / "timings.csv");
-        auto calls = timing::openCsv(dir / "calls.csv");
-        raw << "run,dll,threading_code,seed,trial,position,threads,batch_size,"
-               "deals,calls,seconds,deals_per_second" << std::endl;
-        calls << "run,dll,seed,trial,threads,batch_size,call,first_deal,last_deal,seconds"
-              << std::endl;
+	// Keep the thread-count experiment and all earlier batch runs intact.
+	const auto dir = timing::makeRunDirectory(root / "DDS-batches");
+	std::cerr << "Results directory: " << dir << std::endl;
+	auto raw = timing::openCsv(dir / "timings.csv");
+	auto calls = timing::openCsv(dir / "calls.csv");
+	raw << "run,dll,threading_code,seed,trial,position,threads,batch_size,"
+			"deals,calls,seconds,deals_per_second" << std::endl;
+	calls
+			<< "run,dll,seed,trial,threads,batch_size,call,first_deal,last_deal,seconds"
+			<< std::endl;
 
-        Measurements times{};
-        std::array<Tables, seeds.size()> saved{};
-        std::size_t completed = 0;
-        std::cerr << std::fixed << std::setprecision(6);
+	Measurements times { };
+	std::array<Tables, seeds.size()> saved { };
+	std::size_t completed = 0;
+	std::cerr << std::fixed << std::setprecision(6);
 
-        // Across five seeds each size appears once at every position per repeat.
-        // Alternate which DLL runs first and give both the same size order.
-        constexpr std::array<std::size_t, 5> order{3, 0, 4, 1, 2};
-        for (std::size_t r = 0; r < repeats; ++r)
-        {
-            for (std::size_t s = 0; s < seeds.size(); ++s)
-            {
-                const auto deals = generateDeals(seeds[s]);
-                const auto round = r * seeds.size() + s;
-                for (std::size_t pass = 0; pass < builds.size(); ++pass)
-                {
-                    const auto d = (round + pass) % builds.size();
-                    const auto& build = builds[d];
-                    const DDSLibrary dds(build.path.c_str());
+	// Across five seeds each size appears once at every position per repeat.
+	// Alternate which DLL runs first and give both the same size order.
+	constexpr std::array<std::size_t, 5> order { 3, 0, 4, 1, 2 };
+	for (std::size_t r = 0; r < repeats; ++r) {
+		for (std::size_t s = 0; s < seeds.size(); ++s) {
+			const auto deals = generateDeals(seeds[s]);
+			const auto round = r * seeds.size() + s;
+			for (std::size_t pass = 0; pass < builds.size(); ++pass) {
+				const auto d = (round + pass) % builds.size();
+				const auto &build = builds[d];
+				const DDSLibrary dds(build.path.c_str());
 
-                    for (std::size_t i = 0; i < sizes.size(); ++i)
-                    {
-                        const auto b = order[(i + s + 2 * r) % sizes.size()];
-                        const int n = sizes[b];
-                        const int numberOfCalls = dealsPerTrial / n;
-                        const bool first = r == 0 && pass == 0 && i == 0;
-                        std::cerr << '[' << completed + 1 << '/' << totalRuns << "] "
-                                  << build.name << " seed " << seeds[s] << " trial "
-                                  << r + 1 << " threads " << threads << " batch "
-                                  << n << " ... " << std::flush;
+				for (std::size_t i = 0; i < sizes.size(); ++i) {
+					const auto b = order[(i + s + 2 * r) % sizes.size()];
+					const int n = sizes[b];
+					const int numberOfCalls = dealsPerTrial / n;
+					const bool first = r == 0 && pass == 0 && i == 0;
+					std::cerr << '[' << completed + 1 << '/' << totalRuns
+							<< "] " << build.name << " seed " << seeds[s]
+							<< " trial " << r + 1 << " threads " << threads
+							<< " batch " << n << " ... " << std::flush;
 
-                        const auto trial = measure(dds, build.code, deals, n, saved[s], first);
-                        times[d][b][s][r] = trial.seconds;
-                        ++completed;
+					const auto trial = measure(dds, build.code, deals, n,
+							saved[s], first);
+					times[d][b][s][r] = trial.seconds;
+					++completed;
 
-                        // Save per-call timings after the trial for slow-batch analysis.
-                        for (int k = 0; k < numberOfCalls; ++k)
-                            calls << completed << ',' << build.name << ',' << seeds[s]
-                                  << ',' << r + 1 << ',' << threads << ',' << n << ','
-                                  << k + 1 << ',' << k * n + 1 << ',' << (k + 1) * n
-                                  << ',' << trial.calls[k] << std::endl;
-                        raw << completed << ',' << build.name << ',' << build.code
-                            << ',' << seeds[s] << ',' << r + 1 << ',' << i + 1 << ','
-                            << threads << ',' << n << ',' << dealsPerTrial << ','
-                            << numberOfCalls << ',' << trial.seconds << ','
-                            << dealsPerTrial / trial.seconds << std::endl;
-                        std::cerr << trial.seconds << " seconds" << std::endl;
-                    }
-                }
-            }
-        }
-        raw.close();
-        calls.close();
-        summarise(dir, builds, times);
-        std::cerr << "Completed " << completed << " trials in " << dir << std::endl;
-    }
+					// Save per-call timings after the trial for slow-batch analysis.
+					for (int k = 0; k < numberOfCalls; ++k)
+						calls << completed << ',' << build.name << ','
+								<< seeds[s] << ',' << r + 1 << ',' << threads
+								<< ',' << n << ',' << k + 1 << ',' << k * n + 1
+								<< ',' << (k + 1) * n << ',' << trial.calls[k]
+								<< std::endl;
+					raw << completed << ',' << build.name << ',' << build.code
+							<< ',' << seeds[s] << ',' << r + 1 << ',' << i + 1
+							<< ',' << threads << ',' << n << ','
+							<< dealsPerTrial << ',' << numberOfCalls << ','
+							<< trial.seconds << ','
+							<< dealsPerTrial / trial.seconds << std::endl;
+					std::cerr << trial.seconds << " seconds" << std::endl;
+				}
+			}
+		}
+	}
+	raw.close();
+	calls.close();
+	summarise(dir, builds, times);
+	std::cerr << "Completed " << completed << " trials in " << dir << std::endl;
+}
 }
 
 // One-thread diagnostic for a small range of deals from the benchmark.
 // Deal numbers are one-based and exclude the warm-up deal.
-namespace dealProbe
-{
-    constexpr const char* labels[] = {"S", "H", "D", "C", "NT"};
-    constexpr int repeats = 3;
+namespace dealProbe {
+constexpr const char *labels[] = { "S", "H", "D", "C", "NT" };
+constexpr int repeats = 3;
 
-    void printHands(const ddTableDeal& deal)
-    {
-        for (int h = 0; h < DDS_HANDS; ++h)
-        {
-            std::cout << "NESW"[h] << "  ";
-            for (int s = 0; s < DDS_SUITS; ++s)
-            {
-                std::string holding;
-                for (int rank = 14; rank >= 2; --rank)
-                    if (deal.cards[h][s] & (1u << rank))
-                        holding += "23456789TJQKA"[rank - 2];
+void printHands(const ddTableDeal &deal) {
+	for (int h = 0; h < DDS_HANDS; ++h) {
+		std::cout << "NESW"[h] << "  ";
+		for (int s = 0; s < DDS_SUITS; ++s) {
+			std::string holding;
+			for (int rank = 14; rank >= 2; --rank)
+				if (deal.cards[h][s] & (1u << rank))
+					holding += "23456789TJQKA"[rank - 2];
 
-                std::cout << labels[s] << ' ' << std::left << std::setw(14)
-                          << (holding.empty() ? "-" : holding);
-            }
-            std::cout << std::right << std::endl;
-        }
-    }
+			std::cout << labels[s] << ' ' << std::left << std::setw(14)
+					<< (holding.empty() ? "-" : holding);
+		}
+		std::cout << std::right << std::endl;
+	}
+}
 
-    // Measure a full table (-1) or just one strain (0 to 4).
-    // Each filtered call must reproduce the corresponding full-table row.
-    double measure(const DDSLibrary& dds, const ddTableDeal& deal,
-                   int selected, ddTableResults& reference)
-    {
-        std::array<double, repeats> times{};
-        for (int r = 0; r < repeats; ++r)
-        {
-            // Reset DDS search memory before the timer, even for repeated deals.
-            dds.setMaxThreads(1);
-            if (dds.getInfo().noOfThreads != 1)
-                throw std::runtime_error("DDS did not configure one thread");
+// Measure a full table (-1) or just one strain (0 to 4).
+// Each filtered call must reproduce the corresponding full-table row.
+double measure(const DDSLibrary &dds, const ddTableDeal &deal, int selected,
+		ddTableResults &reference) {
+	std::array<double, repeats> times { };
+	for (int r = 0; r < repeats; ++r) {
+		// Reset DDS search memory before the timer, even for repeated deals.
+		dds.setMaxThreads(1);
+		if (dds.getInfo().noOfThreads != 1)
+			throw std::runtime_error("DDS did not configure one thread");
 
-            ddTableDeals input{};
-            input.noOfTables = 1;
-            input.deals[0] = deal;
-            ddTablesRes output{};
-            for (auto& row : output.results[0].resTable)
-                for (auto& score : row)
-                    score = -1;
+		ddTableDeals input { };
+		input.noOfTables = 1;
+		input.deals[0] = deal;
+		ddTablesRes output { };
+		for (auto &row : output.results[0].resTable)
+			for (auto &score : row)
+				score = -1;
 
-            const auto start = Clock::now();
-            dds.calculateAllTables(input, output, selected);
-            const auto finish = Clock::now();
-            times[r] = std::chrono::duration<double, std::milli>(finish - start).count();
+		const auto start = Clock::now();
+		dds.calculateAllTables(input, output, selected);
+		const auto finish = Clock::now();
+		times[r] =
+				std::chrono::duration<double, std::milli>(finish - start).count();
 
-            for (int s = 0; s < DDS_STRAINS; ++s)
-            {
-                if (selected >= 0 && selected != s)
-                    continue;
+		for (int s = 0; s < DDS_STRAINS; ++s) {
+			if (selected >= 0 && selected != s)
+				continue;
 
-                for (int h = 0; h < DDS_HANDS; ++h)
-                {
-                    const int tricks = output.results[0].resTable[s][h];
-                    if (tricks < 0 || tricks > 13)
-                        throw std::runtime_error("Missing or invalid trick count");
-                    if (selected == -1 && r == 0)
-                        reference.resTable[s][h] = tricks;
-                    else if (tricks != reference.resTable[s][h])
-                        throw std::runtime_error("Trick counts disagree for "
-                                                 + std::string(labels[s]) + " "
-                                                 + "NESW"[h]);
-                }
-            }
-        }
-        std::sort(times.begin(), times.end());
-        return times[repeats / 2];
-    }
+			for (int h = 0; h < DDS_HANDS; ++h) {
+				const int tricks = output.results[0].resTable[s][h];
+				if (tricks < 0 || tricks > 13)
+					throw std::runtime_error("Missing or invalid trick count");
+				if (selected == -1 && r == 0)
+					reference.resTable[s][h] = tricks;
+				else if (tricks != reference.resTable[s][h])
+					throw std::runtime_error(
+							"Trick counts disagree for "
+									+ std::string(labels[s]) + " " + "NESW"[h]);
+			}
+		}
+	}
+	std::sort(times.begin(), times.end());
+	return times[repeats / 2];
+}
 
-    void run(const std::filesystem::path& dllPath)
-    {
-        constexpr unsigned seed = 20261220u;
-        constexpr int first = 261;
-        constexpr int last = 264;
-        static_assert(first >= 1 && first <= last && last <= dealsPerTrial);
+void run(const std::filesystem::path &dllPath) {
+	constexpr unsigned seed = 20261220u;
+	constexpr int first = 261;
+	constexpr int last = 264;
+	static_assert(first >= 1 && first <= last && last <= dealsPerTrial);
 
-        const DDSLibrary dds(dllPath.c_str());
-        const auto deals = generateDeals(seed);
-        dds.setMaxThreads(1);
-        dds.calculateTable(deals.warmupDeal);
+	const DDSLibrary dds(dllPath.c_str());
+	const auto deals = generateDeals(seed);
+	dds.setMaxThreads(1);
+	dds.calculateTable(deals.warmupDeal);
 
-        std::cout << "DLL " << dllPath << ", threading code " << dds.getInfo().threading
-                  << ", seed " << seed << ", one thread, median of " << repeats
-                  << std::endl << std::fixed << std::setprecision(3);
+	std::cout << "DLL " << dllPath << ", threading code "
+			<< dds.getInfo().threading << ", seed " << seed
+			<< ", one thread, median of " << repeats << std::endl << std::fixed
+			<< std::setprecision(3);
 
-        int slowDeal = first;
-        int slowStrain = 0;
-        double slowTableMs = 0;
-        double slowStrainMs = 0;
+	int slowDeal = first;
+	int slowStrain = 0;
+	double slowTableMs = 0;
+	double slowStrainMs = 0;
 
-        for (int number = first; number <= last; ++number)
-        {
-            const int index = number - 1;
-            const auto& deal = deals.batches[index / batchSize].deals[index % batchSize];
+	for (int number = first; number <= last; ++number) {
+		const int index = number - 1;
+		const auto &deal = deals.batches[index / batchSize].deals[index
+				% batchSize];
 
-            std::cout << std::endl << "Deal " << number << std::endl;
-            printHands(deal);
+		std::cout << std::endl << "Deal " << number << std::endl;
+		printHands(deal);
 
-            ddTableResults reference{};
-            const double fullMs = measure(dds, deal, -1, reference);
-            std::cout << "Full table: " << fullMs << " ms" << std::endl;
-            std::cout << "Strain   N   E   S   W      Median ms" << std::endl;
+		ddTableResults reference { };
+		const double fullMs = measure(dds, deal, -1, reference);
+		std::cout << "Full table: " << fullMs << " ms" << std::endl;
+		std::cout << "Strain   N   E   S   W      Median ms" << std::endl;
 
-            int longest = 0;
-            double longestMs = 0;
-            for (int s = 0; s < DDS_STRAINS; ++s)
-            {
-                const double ms = measure(dds, deal, s, reference);
-                std::cout << std::setw(6) << labels[s];
-                for (int tricks : reference.resTable[s])
-                    std::cout << std::setw(4) << tricks;
-                std::cout << std::setw(15) << ms << std::endl;
-                if (ms > longestMs)
-                {
-                    longest = s;
-                    longestMs = ms;
-                }
-            }
-            if (fullMs > slowTableMs)
-            {
-                slowTableMs = fullMs;
-                slowDeal = number;
-                slowStrain = longest;
-                slowStrainMs = longestMs;
-            }
-        }
+		int longest = 0;
+		double longestMs = 0;
+		for (int s = 0; s < DDS_STRAINS; ++s) {
+			const double ms = measure(dds, deal, s, reference);
+			std::cout << std::setw(6) << labels[s];
+			for (int tricks : reference.resTable[s])
+				std::cout << std::setw(4) << tricks;
+			std::cout << std::setw(15) << ms << std::endl;
+			if (ms > longestMs) {
+				longest = s;
+				longestMs = ms;
+			}
+		}
+		if (fullMs > slowTableMs) {
+			slowTableMs = fullMs;
+			slowDeal = number;
+			slowStrain = longest;
+			slowStrainMs = longestMs;
+		}
+	}
 
-        std::cout << std::endl << "Slowest deal: " << slowDeal << " ("
-                  << slowTableMs << " ms)" << std::endl
-                  << "Slowest strain on that deal: " << labels[slowStrain]
-                  << " (" << slowStrainMs << " ms)" << std::endl
-                  << "PASS - All filtered trick counts matched the full tables."
-                  << std::endl;
-    }
+	std::cout << std::endl << "Slowest deal: " << slowDeal << " ("
+			<< slowTableMs << " ms)" << std::endl
+			<< "Slowest strain on that deal: " << labels[slowStrain] << " ("
+			<< slowStrainMs << " ms)" << std::endl
+			<< "PASS - All filtered trick counts matched the full tables."
+			<< std::endl;
+}
 }
 
 int main(int argc, char *argv[])
 try {
-    if (argc > 1 && std::string(argv[1]) == "inspect")
-    {
-        if (argc != 3)
-            throw std::invalid_argument("Expected inspect <dll-path>");
-        dealProbe::run(argv[2]);
-        return 0;
-    }
+	if (argc > 1 && std::string(argv[1]) == "inspect") {
+		if (argc != 3)
+			throw std::invalid_argument("Expected inspect <dll-path>");
+		dealProbe::run(argv[2]);
+		return 0;
+	}
 
-
-    if (argc > 1 && std::string(argv[1]) == "batch")
-    {
-        if (argc != 5)
-            throw std::invalid_argument("Expected batch <output-root> <windows-dll> <stl-dll>");
-        batchTiming::run(argv[2], argv[3], argv[4]);
-        return 0;
-    }
-
+	if (argc > 1 && std::string(argv[1]) == "batch") {
+		if (argc != 5)
+			throw std::invalid_argument(
+					"Expected batch <output-root> <windows-dll> <stl-dll>");
+		batchTiming::run(argv[2], argv[3], argv[4]);
+		return 0;
+	}
 
 	// Eclipse arguments: timing, output root, Windows DLL, STL DLL.
 	if (argc > 1 && std::string(argv[1]) == "timing") {
