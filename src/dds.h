@@ -7,6 +7,9 @@
    See LICENSE and README.
 */
 
+// Modified in the corneym/DDS distribution.
+// Add typedefs for move, rank and board structures.
+
 #ifndef DDS_DDS_H
 #define DDS_DDS_H
 

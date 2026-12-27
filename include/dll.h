@@ -7,6 +7,10 @@
    See LICENSE and README.
 */
 
+// Modified in the corneym/DDS distribution. The imported header adds <stdbool.h>.
+// Malcolm Corney raised the limit to 1,280 tables and derived the board
+// limit from the number of tables and strains.
+
 #include <stdbool.h>
 
 #ifndef DDS_DLL_H

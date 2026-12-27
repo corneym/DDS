@@ -1,3 +1,6 @@
+Modified in the corneym/DDS distribution. The threading guidance below
+recommends STLIMPL and PPLIMPL only for Windows/Microsoft environments.
+
 General
 =======
 

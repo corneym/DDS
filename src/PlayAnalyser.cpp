@@ -7,6 +7,10 @@
  See LICENSE and README.
  */
 
+// Modified by Malcolm Corney in the corneym/DDS distribution.
+// Check board and play counts before PBN conversion and allocate both
+// conversion buffers on the heap.
+
 #include "PlayAnalyser.h"
 #include "SolverIF.h"
 #include "System.h"

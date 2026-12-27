@@ -1,5 +1,8 @@
 # --------------------- INFORMATION --------------------------------
-# edited to test git push 
+# Modified in the corneym/DDS distribution.
+# Link Boost.Thread with -lboost_thread-mt instead of separate Boost.System
+# and Boost.Thread flags.
+#
 # This the DDS Makefile for Windows and the mingw GNU g++
 # compiler.  It assumes a Unix-like setup for some commands.
 
