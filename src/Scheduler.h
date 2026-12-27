@@ -7,6 +7,9 @@
    See LICENSE and README.
 */
 
+// Modified by Malcolm Corney in the corneym/DDS distribution.
+// Size the scheduler hash table using MAXNOOFBOARDS.
+
 #ifndef DDS_SCHEDULER_H
 #define DDS_SCHEDULER_H
 

@@ -1,4 +1,6 @@
 /*
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * DDSInfo.cpp
  * Purpose:
  *   Examine the configuration and threading capabilities
@@ -8,7 +10,7 @@
  *   builds to be examined without recompiling this program.
  *
  * Created: 23 December 2026
- *      Author: mcorn
+ * Author: Malcolm Corney
  */
 
 #include <exception>

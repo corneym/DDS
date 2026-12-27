@@ -7,6 +7,9 @@
  See LICENSE and README.
  */
 
+// Modified by Malcolm Corney in the corneym/DDS distribution.
+// Check the board count and use a heap buffer for PBN conversion in SolveAllBoards.
+
 #include "SolverIF.h"
 #include "SolveBoard.h"
 #include "System.h"

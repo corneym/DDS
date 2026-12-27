@@ -7,6 +7,10 @@
  See LICENSE and README.
  */
 
+// Modified by Malcolm Corney in the corneym/DDS distribution.
+// Allocate table workspaces and converted deals on the heap and check
+// the PBN deal count before conversion.
+
 #include "CalcTables.h"
 #include "SolverIF.h"
 #include "SolveBoard.h"
