@@ -37,7 +37,7 @@ constexpr std::array<unsigned, 5> seeds { 20261218u, 20261219u, 20261220u,
 
 // Keep the benchmark dataset independent of DLL capacity
 constexpr int dealsPerTrial = 1280;
-constexpr int batchSize = 160;
+constexpr int batchSize = dealsPerTrial;
 constexpr int batchesPerTrial = dealsPerTrial / batchSize;
 
 // Ensure every generated deal belongs to a complete batch
@@ -272,13 +272,35 @@ double measureThreads(const DDSLibrary &dds, int threads,
 	return trial.elapsed.count();
 }
 
+using Tables = std::array<ddTableResults, dealsPerTrial>;
+
+// The first measured run for each seed supplies the comparison tables.
+// Check later runs across sizes, repetitions and DLLs without extra solves.
+void checkTable(const ddTableResults &table, ddTableResults &saved, bool first,
+		int index) {
+	for (int s = 0; s < DDS_STRAINS; ++s)
+		for (int h = 0; h < DDS_HANDS; ++h) {
+			const int value = table.resTable[s][h];
+			if (value < 0 || value > 13
+					|| (!first && value != saved.resTable[s][h])) {
+				std::ostringstream error;
+				error << "Deal " << index + 1 << ", strain " << "SHDCN"[s]
+						<< ", declarer " << "NESW"[h] << ", got " << value;
+				if (!first)
+					error << ", expected " << saved.resTable[s][h];
+				throw std::runtime_error(error.str());
+			}
+		}
+	if (first)
+		saved = table;
+}
+
 // Timing mode uses the existing generateDeals() and runTrial() functions.
 // Keep the original comparison, sweep and reference modes available.
 namespace timing {
 constexpr std::array<int, 10> counts { 1, 2, 4, 8, 12, 16, 20, 24, 28, 32 };
 constexpr std::size_t repeats = 3;
 static_assert(repeats > 0 && repeats % 2 == 1);
-constexpr std::size_t totalRuns = 2 * seeds.size() * repeats * counts.size();
 
 struct Build {
 	const char *name;
@@ -313,27 +335,36 @@ std::ofstream openCsv(const std::filesystem::path &path) {
 
 // Keep setup, warm-up, validation and file writes outside the solver timer.
 double timeTrial(const DDSLibrary &dds, int code, int threads,
-		const BenchmarkDeals &deals) {
-	dds.setMaxThreads(threads);
-	const auto info = dds.getInfo();
-	if (info.threading != code || info.noOfThreads != threads)
-		throw std::runtime_error(
-				"Unexpected threading code or count: "
-						+ std::to_string(info.threading) + ", "
-						+ std::to_string(info.noOfThreads));
+        const BenchmarkDeals &deals, Tables &saved, bool first) {
+    dds.setMaxThreads(threads);
+    const auto info = dds.getInfo();
 
-	dds.calculateTable(deals.warmupDeal);
-	const auto trial = runTrial(dds, deals.batches);
-	if (trial.validCount != dealsPerTrial * DDS_STRAINS * DDS_HANDS)
-		throw std::runtime_error("Incomplete trick count");
-	if (trial.elapsed.count() <= 0)
-		throw std::runtime_error("Invalid elapsed time");
-	return trial.elapsed.count();
+    if (info.threading != code || info.noOfThreads != threads)
+        throw std::runtime_error(
+                "Unexpected threading code or count: "
+                        + std::to_string(info.threading) + ", "
+                        + std::to_string(info.noOfThreads));
+
+    dds.calculateTable(deals.warmupDeal);
+    const auto trial = runTrial(dds, deals.batches);
+
+    if (trial.validCount != dealsPerTrial * DDS_STRAINS * DDS_HANDS)
+        throw std::runtime_error("Incomplete trick count");
+
+    // Validate every table after the timed calls have finished.
+    for (int i = 0; i < dealsPerTrial; ++i) {
+        checkTable(trial.tables[i], saved[i], first, i);
+    }
+
+    if (trial.elapsed.count() <= 0)
+        throw std::runtime_error("Invalid elapsed time");
+
+    return trial.elapsed.count();
 }
 
 // Take the median separately for each seed, then combine equal-sized datasets.
 void writeSummary(const std::filesystem::path &dir,
-		const std::array<Build, 2> &builds, const Measurements &data) {
+        const std::vector<Build> &builds, const Measurements &data) {
 	auto out = openCsv(dir / "summary.csv");
 	out << "dll,threading_code,threads";
 	for (auto seed : seeds)
@@ -372,12 +403,17 @@ void writeSummary(const std::filesystem::path &dir,
 }
 
 void run(const std::filesystem::path &root,
-		const std::filesystem::path &windowsDll,
-		const std::filesystem::path &stlDll) {
-	const std::array<Build, 2> builds { { { "Windows", 1, windowsDll }, { "STL",
-			5, stlDll } } };
+        const std::filesystem::path &windowsDll,
+        const std::filesystem::path &stlDll = {}) {
+    std::vector<Build> builds { { "Windows", 1, windowsDll } };
 
-	// Check both paths before starting the long run. Load one DLL at a time.
+    // Include the STL build only when explicitly supplied.
+    if (!stlDll.empty())
+        builds.push_back({ "STL", 5, stlDll });
+
+    const auto totalRuns = builds.size() * seeds.size() * repeats * counts.size();
+
+    // Check each requested DLL before starting the long run.
 	for (const auto &build : builds) {
 		std::cerr << build.name << " " << build.path << std::endl;
 		const DDSLibrary dds(build.path.c_str());
@@ -393,6 +429,11 @@ void run(const std::filesystem::path &root,
 			"deals,seconds,deals_per_second" << std::endl;
 
 	Measurements data { };
+
+	// Keep one reference per seed across all thread counts,
+	// repetitions and DLLs.
+	std::vector<Tables> saved(seeds.size());
+
 	std::size_t completed = 0;
 	std::cerr << std::fixed << std::setprecision(6);
 
@@ -420,8 +461,10 @@ void run(const std::filesystem::path &root,
 							<< " trial " << r + 1 << " threads " << threads
 							<< " ... " << std::flush;
 
+					// The first calculation for each seed establishes its reference.
+					const bool first = r == 0 && pass == 0 && i == 0;
 					const double seconds = timeTrial(dds, build.code, threads,
-							deals);
+					        deals, saved[s], first);
 					data[d][c][s][r] = seconds;
 					++completed;
 					// Flush each row so a stopped run keeps its completed data.
@@ -456,7 +499,6 @@ static_assert(batchSize * batchesPerTrial == dealsPerTrial);
 static_assert(repeats > 0 && repeats % 2 == 1);
 static_assert(seeds.size() == originalSizes.size());
 
-using Tables = std::array<ddTableResults, dealsPerTrial>;
 using Samples = std::array<double, repeats>;
 using PerSeed = std::array<Samples, seeds.size()>;
 using PerSize = std::array<PerSeed, originalSizes.size()>;
@@ -467,26 +509,6 @@ struct Trial {
 	std::array<double, dealsPerTrial> calls { };
 };
 
-// The first measured run for each seed supplies the comparison tables.
-// Check later runs across sizes, repetitions and DLLs without extra solves.
-void checkTable(const ddTableResults &table, ddTableResults &saved, bool first,
-		int index) {
-	for (int s = 0; s < DDS_STRAINS; ++s)
-		for (int h = 0; h < DDS_HANDS; ++h) {
-			const int value = table.resTable[s][h];
-			if (value < 0 || value > 13
-					|| (!first && value != saved.resTable[s][h])) {
-				std::ostringstream error;
-				error << "Deal " << index + 1 << ", strain " << "SHDCN"[s]
-						<< ", declarer " << "NESW"[h] << ", got " << value;
-				if (!first)
-					error << ", expected " << saved.resTable[s][h];
-				throw std::runtime_error(error.str());
-			}
-		}
-	if (first)
-		saved = table;
-}
 
 Trial measure(const DDSLibrary &dds, int code, const BenchmarkDeals &deals,
 		int n, Tables &saved, bool first) {
@@ -747,9 +769,9 @@ double measure(const DDSLibrary &dds, const ddTableDeal &deal, int selected,
 }
 
 void run(const std::filesystem::path &dllPath) {
-	constexpr unsigned seed = 20261220u;
-	constexpr int first = 261;
-	constexpr int last = 264;
+	constexpr unsigned seed = 20261218u;
+	constexpr int first = 417;
+	constexpr int last = 448;
 	static_assert(first >= 1 && first <= last && last <= dealsPerTrial);
 
 	const DDSLibrary dds(dllPath.c_str());
@@ -831,14 +853,18 @@ try {
 		return 0;
 	}
 
-// Eclipse arguments: timing, output root, Windows DLL, STL DLL.
-	if (argc > 1 && std::string(argv[1]) == "timing") {
-		if (argc != 5)
-			throw std::invalid_argument(
-					"Expected timing <output-root> <windows-dll> <stl-dll>");
-		timing::run(argv[2], argv[3], argv[4]);
-		return 0;
-	}
+    // Benchmark thread counts using one or two DLLs.
+    if (argc > 1 && std::string(argv[1]) == "timing") {
+        if (argc == 4)
+            timing::run(argv[2], argv[3]);
+        else if (argc == 5)
+            timing::run(argv[2], argv[3], argv[4]);
+        else
+            throw std::invalid_argument(
+                    "Expected timing <output-root> <windows-dll> [stl-dll]");
+
+        return 0;
+    }
 
 // Specify the DDS library to examine
 	const std::filesystem::path dllPath =
