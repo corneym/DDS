@@ -1,3 +1,97 @@
+# Double Dummy Solver · corneym/DDS
+
+**corneym/DDS is an independently maintained derivative of** [DDS 2.9.0](https://github.com/dds-bridge/dds/tree/v2.9.0)
+(August 2018). Bo Haglund and Soren Hein developed the
+[upstream solver](https://github.com/dds-bridge/dds), distributed under the
+[Apache Licence 2.0](LICENSE). This distribution is separate from the
+official project. No endorsement by the original authors is implied.
+
+> Modified in the corneym/DDS distribution. This README adds build instructions,
+> compatibility guidance and benchmark results.
+
+Malcolm Corney’s changes support bulk double-dummy analysis on Windows.
+For each bridge deal, DDS calculates the tricks available to each of four
+declarers in five strains.
+
+## Batch capacity and compatibility
+
+- A single call to `CalcAllTables` can process **1,280 complete deals**.
+  `MAXNOOFBOARDS` is `MAXNOOFTABLES * DDS_STRAINS`, giving 6,400 board–strain
+  combinations. The scheduler uses the same board limit.
+- Table calculations and batch conversions from Portable Bridge Notation
+  (PBN) use heap storage for large workspaces to reduce stack usage.
+  The PBN routines check input counts before conversion.
+
+**Rebuild callers and update language bindings before switching DLLs.**
+The exported signatures are unchanged, but larger fixed arrays change the
+sizes and offsets of public structures such as `boards`. Use the matching
+[header](include/dll.h) and DLL together. Verify buffer sizes and field offsets
+even for small batches. Allocate large caller buffers off the stack.
+
+## Build on Windows
+
+The Eclipse CDT project uses MSYS2 UCRT64 GCC, C++20 and the Windows API
+threading backend (`DDS_THREADS_WINAPI`). From the repository root in Git Bash
+with UCRT64 on your path, run the [Eclipse makefile](Makefile.eclipse) directly.
+
+```bash
+mingw32-make -f Makefile.eclipse check
+mingw32-make -f Makefile.eclipse all
+dll="$(pwd -W)/build/dds.dll"
+./build/DDSInfo.exe "$dll"
+```
+
+`check` syntax-checks the tools. `all` builds the DLL and both executables.
+`DDSInfo` reports the loaded DLL’s configuration. Both tools use
+`DDSLibrary` to load the specified DLL and resolve its exported functions.
+
+For other platforms, see [INSTALL](INSTALL). The current solver uses C++17
+structured bindings. Older makefiles that select C++11 need a newer language
+standard, such as C++20.
+
+## Windows benchmarks
+
+Across eight datasets, five random seeds produced **975 timed trials** and
+**528,000 deal evaluations**, including repeated inputs. The two expanded
+experiments each used 1,280 deals per trial with the Windows API backend.
+
+| Experiment | Fixed setting | Best tested setting | Throughput | Gain within experiment |
+| --- | --- | --- | ---: | --- |
+| Thread count (set 08) | 1,280 deals per call | 32 threads | 120.53 deals/s | 15.74× the one-thread rate |
+| Batch size (set 07) | 32 threads | 1,280 deals per call | 114.98 deals/s | 65.79% above 32 deals per call |
+
+These rates apply to the tested workstation and builds. The runs timed binary
+table calculations before the final PBN changes. Compare settings within each
+experiment. The tests stopped at 32 threads and 1,280 deals per call.
+
+To repeat the expanded experiments, run these commands in the same shell
+on a machine that supports 32 threads.
+
+```bash
+out=$(mktemp -d)
+./build/DDSBenchmark.exe batch "$out" "$dll"
+./build/DDSBenchmark.exe timing "$out" "$dll"
+```
+
+Keep the same C++ standard library to reproduce the seeded shuffles.
+`DDSBenchmark` excludes warm-up and validation from timing, checks trick counts
+against the range 0–13 and compares tables with the first run for each seed.
+The archived `recalculate.py` verifies rates from per-seed median timings.
+The timings alone cannot establish the correctness of the trick counts.
+
+[Benchmark report](doc/benchmarks/2026-12-27/DDS-Benchmark-Report-2026-12-27.md)
+· [PDF](doc/benchmarks/2026-12-27/DDS-Benchmark-Report-2026-12-27.pdf)
+· [Evidence and verification scripts (ZIP)](doc/benchmarks/2026-12-27/DDS-evidence-2026-12-27.zip)
+
+## Original DDS 2.9.0 documentation
+
+The following README is reproduced verbatim. Its platform guidance, release
+status and bug-reporting contacts refer to the original release. The historical
+home page may be unavailable.
+
+<details open>
+<summary>Upstream README, credits and acknowledgements</summary>
+
 Introduction
 ============
 DDS is a double-dummy solver of bridge hands.  It is provided as a Windows DLL and as C++ source code suitable for a number of operating systems.  It supports single-threading and multi-threading  for improved performance.
@@ -92,3 +186,4 @@ Version 2.9.0 has no known bugs.
 
 Please report bugs to bo.haglund@bahnhof.se and soren.hein@gmail.com.
 
+</details>
