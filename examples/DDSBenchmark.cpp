@@ -36,7 +36,7 @@ constexpr std::array<unsigned, 5> seeds { 20261218u, 20261219u, 20261220u,
 		20261221u, 20261222u };
 
 // Keep the benchmark dataset independent of DLL capacity
-constexpr int dealsPerTrial = 320;
+constexpr int dealsPerTrial = 1280;
 constexpr int batchSize = 160;
 constexpr int batchesPerTrial = dealsPerTrial / batchSize;
 
@@ -448,7 +448,7 @@ constexpr int threads = 32;
 using BatchSizes = std::array<int, 5>;
 
 constexpr BatchSizes originalSizes { 8, 16, 20, 32, 40 };
-constexpr BatchSizes expandedSizes { 32, 40, 80, 160, 320 };
+constexpr BatchSizes expandedSizes { 32, 160, 320, 640, 1280 };
 
 constexpr std::size_t repeats = 3;
 

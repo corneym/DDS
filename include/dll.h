@@ -38,7 +38,7 @@
 
 // #define MAXNOOFTABLES 40
 // #define MAXNOOFBOARDS 200
-#define MAXNOOFTABLES 320
+#define MAXNOOFTABLES 1280
 #define MAXNOOFBOARDS (MAXNOOFTABLES * DDS_STRAINS)
 
 // Error codes. See interface document for more detail.
